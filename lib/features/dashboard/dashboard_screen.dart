@@ -45,8 +45,19 @@ class DashboardScreen extends StatelessWidget {
       const SizedBox(height: 16),
       LayoutBuilder(
         builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 650 ? 4 : 2;
-          final width = (constraints.maxWidth - (columns - 1) * 12) / columns;
+          final availableWidth = constraints.maxWidth;
+
+          if (!availableWidth.isFinite || availableWidth < 100) {
+            return const SizedBox.shrink();
+          }
+
+          final columns = availableWidth >= 650
+              ? 4
+              : availableWidth >= 300
+              ? 2
+              : 1;
+
+          final width = (availableWidth - (columns - 1) * 12) / columns;
           return Wrap(
             spacing: 12,
             runSpacing: 12,
