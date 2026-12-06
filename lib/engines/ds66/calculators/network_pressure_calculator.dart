@@ -1,29 +1,36 @@
 import '../models/gas_network.dart';
 import '../models/gas_properties.dart';
 import '../models/pressure_loss_result.dart';
+import '../tables/pipe_reference_table.dart';
 import 'equivalent_length_calculator.dart';
 import 'network_topology_calculator.dart';
+import 'pressure_availability_calculator.dart';
 import 'pressure_loss_calculator.dart';
 import 'simultaneity_calculator.dart';
 
-/// Arithmetic calculation status.
-///
-/// A calculated result does not imply regulatory
-/// compliance or sufficient appliance pressure.
+/// Arithmetic status, not a regulatory approval.
 enum SegmentPressureStatus {
   calculated,
   pressureExhausted,
   upstreamUnavailable,
+  outsidePressureRange,
 }
 
-/// Pressure calculation result for one network segment.
+/// Experimental pressure calculation for one segment.
 final class SegmentPressureResult {
   final GasNetworkSegment segment;
   final EquivalentLengthResult length;
   final double installedPowerKw;
 
+  final double heightDifferenceM;
+
   final PressureLossResult? partialLoss;
+  final PressureAvailabilityResult? availability;
+
+  /// Cumulative friction loss only.
   final double? cumulativeLossPa;
+
+  /// Estimated pressure including elevation effects.
   final double? remainingGaugePressurePa;
 
   final SegmentPressureStatus status;
@@ -32,7 +39,9 @@ final class SegmentPressureResult {
     required this.segment,
     required this.length,
     required this.installedPowerKw,
+    required this.heightDifferenceM,
     required this.partialLoss,
+    required this.availability,
     required this.cumulativeLossPa,
     required this.remainingGaugePressurePa,
     required this.status,
@@ -41,27 +50,34 @@ final class SegmentPressureResult {
 
 /// Experimental pressure results for a rooted network.
 ///
-/// Only friction losses are considered.
-/// Elevation effects and regulatory pressure limits
-/// are not evaluated here.
+/// These results do not establish regulatory compliance.
 final class NetworkPressureResult {
   final NetworkTopologyResult topology;
   final GasProperties gas;
   final double supplyGaugePressurePa;
 
+  final bool hasExplicitElevations;
+  final Map<String, double> elevationsByNodeM;
+
   final Map<String, SegmentPressureResult> resultsBySegment;
 
+  /// Cumulative friction losses, without elevation correction.
   final Map<String, double?> cumulativeLossByNodePa;
+
+  /// Estimated pressures, including elevation correction.
   final Map<String, double?> remainingPressureByNodePa;
 
   NetworkPressureResult._({
     required this.topology,
     required this.gas,
     required this.supplyGaugePressurePa,
+    required this.hasExplicitElevations,
+    required Map<String, double> elevationsByNodeM,
     required Map<String, SegmentPressureResult> resultsBySegment,
     required Map<String, double?> cumulativeLossByNodePa,
     required Map<String, double?> remainingPressureByNodePa,
-  }) : resultsBySegment = Map<String, SegmentPressureResult>.unmodifiable(
+  }) : elevationsByNodeM = Map<String, double>.unmodifiable(elevationsByNodeM),
+       resultsBySegment = Map<String, SegmentPressureResult>.unmodifiable(
          resultsBySegment,
        ),
        cumulativeLossByNodePa = Map<String, double?>.unmodifiable(
@@ -71,31 +87,66 @@ final class NetworkPressureResult {
          remainingPressureByNodePa,
        );
 
-  /// Indicates whether any segment exhausted its
-  /// available pressure or could not be evaluated.
   bool get hasUnavailablePressure => resultsBySegment.values.any(
     (result) => result.status != SegmentPressureStatus.calculated,
   );
 }
 
-/// Integrates topology, demand, equivalent length
-/// and partial pressure loss calculations.
+/// Experimental network pressure calculator.
 ///
-/// Initial experimental scope:
-/// - One supply and rooted directed trees.
-/// - Full installed demand without reduction.
+/// Supported scope:
+/// - Single-supply rooted directed trees.
+/// - Full installed demand.
 /// - Supported pipe reference series.
-/// - Positive consumption downstream of every segment.
-/// - No elevation corrections.
-/// - No regulators or pressure changes along the network.
+/// - No intermediate regulators.
+/// - Elevations evaluated at modeled nodes.
 ///
-/// This calculator is not a regulatory compliance check.
+/// A calculated result is not an installation approval.
 abstract final class NetworkPressureCalculator {
+  /// Legacy calculation without elevation corrections.
+  ///
+  /// Zero elevations are assumed, not documented.
   static NetworkPressureResult calculateFullDemand({
     required GasNetwork network,
     required GasProperties gas,
     required double supplyGaugePressurePa,
     required Map<String, EquivalentLengthResult> lengthsBySegment,
+  }) {
+    return _calculate(
+      network: network,
+      gas: gas,
+      supplyGaugePressurePa: supplyGaugePressurePa,
+      lengthsBySegment: lengthsBySegment,
+      elevationsByNodeM: null,
+    );
+  }
+
+  /// Calculates network pressure with explicit elevations.
+  ///
+  /// Every node must have an elevation expressed in meters
+  /// relative to the same reference level.
+  static NetworkPressureResult calculateFullDemandWithElevations({
+    required GasNetwork network,
+    required GasProperties gas,
+    required double supplyGaugePressurePa,
+    required Map<String, EquivalentLengthResult> lengthsBySegment,
+    required Map<String, double> elevationsByNodeM,
+  }) {
+    return _calculate(
+      network: network,
+      gas: gas,
+      supplyGaugePressurePa: supplyGaugePressurePa,
+      lengthsBySegment: lengthsBySegment,
+      elevationsByNodeM: elevationsByNodeM,
+    );
+  }
+
+  static NetworkPressureResult _calculate({
+    required GasNetwork network,
+    required GasProperties gas,
+    required double supplyGaugePressurePa,
+    required Map<String, EquivalentLengthResult> lengthsBySegment,
+    required Map<String, double>? elevationsByNodeM,
   }) {
     _validateSupplyPressure(supplyGaugePressurePa);
 
@@ -104,6 +155,10 @@ abstract final class NetworkPressureCalculator {
     if (topology.totalInstalledPowerKw <= 0) {
       throw UnsupportedError('The network has no installed demand.');
     }
+
+    final elevations = _resolveElevations(network, elevationsByNodeM);
+
+    final supplyElevation = elevations[network.supplyNodeId]!;
 
     final lengths = Map<String, EquivalentLengthResult>.unmodifiable(
       lengthsBySegment,
@@ -119,8 +174,11 @@ abstract final class NetworkPressureCalculator {
 
     final incomingByNode = <String, GasNetworkSegment>{};
 
+    // Validate all segments before pressure propagation.
     for (final segment in network.segments) {
-      if (!lengths.containsKey(segment.id)) {
+      final length = lengths[segment.id];
+
+      if (length == null) {
         throw UnsupportedError(
           'Length data is missing for segment '
           '${segment.id}.',
@@ -133,6 +191,22 @@ abstract final class NetworkPressureCalculator {
         throw UnsupportedError(
           'Segment ${segment.id} has no downstream '
           'installed demand.',
+        );
+      }
+
+      _validatePipeReference(length, segment.id);
+
+      final heightDifference =
+          elevations[segment.toNodeId]! - elevations[segment.fromNodeId]!;
+
+      if (!heightDifference.isFinite) {
+        throw StateError('Invalid elevation difference at ${segment.id}.');
+      }
+
+      if (heightDifference.abs() > length.physicalLengthM) {
+        throw ArgumentError(
+          'Elevation difference exceeds physical '
+          'length at segment ${segment.id}.',
         );
       }
 
@@ -155,6 +229,9 @@ abstract final class NetworkPressureCalculator {
 
       final power = topology.installedPowerBySegmentKw[segment.id]!;
 
+      final heightDifference =
+          elevations[nodeId]! - elevations[segment.fromNodeId]!;
+
       final inletPressure = remainingPressures[segment.fromNodeId];
 
       if (inletPressure == null) {
@@ -165,7 +242,9 @@ abstract final class NetworkPressureCalculator {
           segment: segment,
           length: length,
           installedPowerKw: power,
+          heightDifferenceM: heightDifference,
           partialLoss: null,
+          availability: null,
           cumulativeLossPa: null,
           remainingGaugePressurePa: null,
           status: SegmentPressureStatus.upstreamUnavailable,
@@ -191,18 +270,31 @@ abstract final class NetworkPressureCalculator {
 
       if (!cumulativeLoss.isFinite) {
         throw StateError(
-          'Accumulated pressure loss is not finite '
+          'Accumulated friction loss is not finite '
           'at segment ${segment.id}.',
         );
       }
 
-      final remainingPressure = supplyGaugePressurePa - cumulativeLoss;
+      // Use cumulative friction and elevation relative
+      // to the supply to avoid counting height twice.
+      final availability = PressureAvailabilityCalculator.calculate(
+        gas: gas,
+        supplyGaugePressurePa: supplyGaugePressurePa,
+        cumulativeFrictionLossPa: cumulativeLoss,
+        heightDifferenceM: elevations[nodeId]! - supplyElevation,
+      );
 
-      final pressureExhausted = remainingPressure <= 0;
+      final availablePressure = availability.estimatedGaugePressurePa;
 
-      final double? availablePressure = pressureExhausted
-          ? null
-          : remainingPressure;
+      final SegmentPressureStatus status;
+
+      if (availability.pressureExhausted) {
+        status = SegmentPressureStatus.pressureExhausted;
+      } else if (availability.outsideUpperPressureRange) {
+        status = SegmentPressureStatus.outsidePressureRange;
+      } else {
+        status = SegmentPressureStatus.calculated;
+      }
 
       cumulativeLosses[nodeId] = cumulativeLoss;
       remainingPressures[nodeId] = availablePressure;
@@ -211,12 +303,12 @@ abstract final class NetworkPressureCalculator {
         segment: segment,
         length: length,
         installedPowerKw: power,
+        heightDifferenceM: heightDifference,
         partialLoss: partialLoss,
+        availability: availability,
         cumulativeLossPa: cumulativeLoss,
         remainingGaugePressurePa: availablePressure,
-        status: pressureExhausted
-            ? SegmentPressureStatus.pressureExhausted
-            : SegmentPressureStatus.calculated,
+        status: status,
       );
     }
 
@@ -224,10 +316,76 @@ abstract final class NetworkPressureCalculator {
       topology: topology,
       gas: gas,
       supplyGaugePressurePa: supplyGaugePressurePa,
+      hasExplicitElevations: elevationsByNodeM != null,
+      elevationsByNodeM: elevations,
       resultsBySegment: results,
       cumulativeLossByNodePa: cumulativeLosses,
       remainingPressureByNodePa: remainingPressures,
     );
+  }
+
+  static Map<String, double> _resolveElevations(
+    GasNetwork network,
+    Map<String, double>? input,
+  ) {
+    final nodeIds = network.nodes.map((node) => node.id).toSet();
+
+    if (input == null) {
+      return {for (final id in nodeIds) id: 0.0};
+    }
+
+    final elevations = Map<String, double>.of(input);
+
+    for (final id in elevations.keys) {
+      if (!nodeIds.contains(id)) {
+        throw ArgumentError('Elevation references unknown node $id.');
+      }
+    }
+
+    for (final id in nodeIds) {
+      final elevation = elevations[id];
+
+      if (elevation == null) {
+        throw UnsupportedError('Elevation is missing for node $id.');
+      }
+
+      if (!elevation.isFinite) {
+        throw ArgumentError('Elevation must be finite at node $id.');
+      }
+    }
+
+    final supplyElevation = elevations[network.supplyNodeId]!;
+
+    for (final elevation in elevations.values) {
+      if (!(elevation - supplyElevation).isFinite) {
+        throw StateError('Relative elevation is not finite.');
+      }
+    }
+
+    return elevations;
+  }
+
+  static void _validatePipeReference(
+    EquivalentLengthResult length,
+    String segmentId,
+  ) {
+    final pipe = PipeReferenceTable.getPipe(
+      series: length.pipeSeries,
+      size: length.nominalSize,
+    );
+
+    final friction = PipeReferenceTable.frictionFactorK(length.nominalSize);
+
+    if (pipe == null || friction == null) {
+      throw UnsupportedError(
+        'Incomplete pipe reference at segment $segmentId.',
+      );
+    }
+
+    if (length.pipeSeries == ReferencePipeSeries.steelSchedule40 &&
+        PipeReferenceTable.steelDiameterPower5Mm5(length.nominalSize) == null) {
+      throw UnsupportedError('Steel D^5 is missing at segment $segmentId.');
+    }
   }
 
   static void _validateSupplyPressure(double pressurePa) {
