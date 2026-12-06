@@ -12,7 +12,7 @@ void main() {
 
       expect(entries.map((entry) => entry.id).toSet().length, entries.length);
 
-      expect(ComplementaryPipeCatalog.version, '1.0.0');
+      expect(ComplementaryPipeCatalog.version, '1.1.0');
 
       expect(ComplementaryPipeCatalog.reviewedOn, '2026-12-06');
     });
@@ -105,14 +105,24 @@ void main() {
       expect(reference.wallThicknessBasis, WallThicknessBasis.unknown);
     });
 
-    test('never enables unsupported hydraulic methods', () {
+    test('enables only experimental copper K calculations', () {
       for (final reference in ComplementaryPipeCatalog.all) {
-        expect(reference.supportsHydraulicCalculation, isFalse);
+        final expectedSupport =
+            reference.material == PipeMaterial.copper &&
+            reference.series == 'Type K';
 
-        expect(
-          reference.hydraulicBlockers,
-          contains(ComplementaryPipeBlocker.hydraulicMethodNotValidated),
-        );
+        expect(reference.supportsHydraulicCalculation, expectedSupport);
+
+        expect(reference.requiresProfessionalValidation, isTrue);
+
+        if (expectedSupport) {
+          expect(reference.hydraulicBlockers, isEmpty);
+        } else {
+          expect(
+            reference.hydraulicBlockers,
+            contains(ComplementaryPipeBlocker.hydraulicMethodNotValidated),
+          );
+        }
       }
     });
 
@@ -125,9 +135,8 @@ void main() {
         'riifo-1620-pex-al-pex',
       )!;
 
-      expect(copper.hydraulicBlockers, [
-        ComplementaryPipeBlocker.hydraulicMethodNotValidated,
-      ]);
+      expect(copper.hydraulicBlockers, isEmpty);
+      expect(copper.requiresProfessionalValidation, isTrue);
 
       expect(
         pe.hydraulicBlockers,

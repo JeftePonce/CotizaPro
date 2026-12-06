@@ -1,9 +1,7 @@
 import '../models/pipe_specification.dart';
+import 'complementary_pipe_catalog.dart';
 
 /// Commercial nominal pipe sizes.
-///
-/// These designations must not be interpreted as
-/// actual internal or external diameters.
 enum PipeNominalSize {
   inch3_8('3/8"'),
   inch1_2('1/2"'),
@@ -22,20 +20,16 @@ enum PipeNominalSize {
   final String label;
 }
 
-/// Pipe series documented in DS66, Table XI.
-enum ReferencePipeSeries { copperTypeL, steelSchedule40 }
+/// Pipe series supported by the experimental engine.
+///
+/// Copper Type K uses manufacturer dimensional data
+/// pending professional and normative verification.
+enum ReferencePipeSeries { copperTypeL, steelSchedule40, copperTypeK }
 
-/// Regulatory pipe reference data.
+/// Pipe dimensions and calculation references.
 ///
-/// Sources:
-/// DS66/2007, Article 45.2.9, Tables IX and XI.
-/// DS20/2008, Article 1, No. 11, replacement of Table X.
-///
-/// https://www.bcn.cl/leychile/navegar?idNorma=263058
-/// https://www.bcn.cl/leychile/navegar?idNorma=275296
-///
-/// These tables do not establish the suitability of
-/// a specific product or installation.
+/// Regulatory tables and manufacturer dimensions
+/// retain their respective documentary sources.
 abstract final class PipeReferenceTable {
   static const String diameterSource = 'DS66/2007, Table XI';
 
@@ -43,8 +37,7 @@ abstract final class PipeReferenceTable {
 
   static const String steelD5Source = 'DS66, Table X, replaced by DS20/2008';
 
-  /// Internal diameters in millimeters.
-  static const _copperTypeLDiameters = <PipeNominalSize, double>{
+  static const Map<PipeNominalSize, double> _copperLDiameters = {
     PipeNominalSize.inch3_8: 10.92,
     PipeNominalSize.inch1_2: 13.84,
     PipeNominalSize.inch3_4: 19.94,
@@ -56,8 +49,7 @@ abstract final class PipeReferenceTable {
     PipeNominalSize.inch4: 99.20,
   };
 
-  /// Internal diameters in millimeters.
-  static const _steelSchedule40Diameters = <PipeNominalSize, double>{
+  static const Map<PipeNominalSize, double> _steelDiameters = {
     PipeNominalSize.inch1_2: 15.80,
     PipeNominalSize.inch3_4: 20.93,
     PipeNominalSize.inch1: 26.64,
@@ -69,11 +61,7 @@ abstract final class PipeReferenceTable {
     PipeNominalSize.inch6: 154.06,
   };
 
-  /// Friction factors from Table IX.
-  ///
-  /// These are raw regulatory lookup values.
-  /// Their applicability must be validated separately.
-  static const _frictionFactors = <PipeNominalSize, double>{
+  static const Map<PipeNominalSize, double> _frictionFactors = {
     PipeNominalSize.inch3_8: 1800,
     PipeNominalSize.inch1_2: 1800,
     PipeNominalSize.inch3_4: 1800,
@@ -86,95 +74,92 @@ abstract final class PipeReferenceTable {
     PipeNominalSize.inch4: 2420,
   };
 
-  /// Regulatory D^5 values for steel pipes.
-  ///
-  /// Values are expressed in mm^5 and follow
-  /// the replacement table published in DS20/2008.
-  static const _steelDiameterPower5 = <PipeNominalSize, double>{
+  static const Map<PipeNominalSize, double> _steelDiameterPower5 = {
     PipeNominalSize.inch1_2: 98.47e4,
-    PipeNominalSize.inch3_4: 40.17e5,
-    PipeNominalSize.inch1: 13.42e6,
-    PipeNominalSize.inch1_1_4: 52.90e6,
-    PipeNominalSize.inch1_1_2: 11.43e7,
-    PipeNominalSize.inch2: 39.90e7,
-    PipeNominalSize.inch2_1_2: 14.86e8,
-    PipeNominalSize.inch3: 28.72e8,
-    PipeNominalSize.inch4: 11.18e9,
+    PipeNominalSize.inch3_4: 401.7e4,
+    PipeNominalSize.inch1: 1342e4,
+    PipeNominalSize.inch1_1_4: 5290e4,
+    PipeNominalSize.inch1_1_2: 11430e4,
+    PipeNominalSize.inch2: 39900e4,
+    PipeNominalSize.inch2_1_2: 148600e4,
+    PipeNominalSize.inch3: 287200e4,
+    PipeNominalSize.inch4: 1118000e4,
   };
 
-  /// Returns the documented internal diameter in mm.
-  ///
-  /// Returns null when Table XI does not provide a value.
   static double? internalDiameterMm({
     required ReferencePipeSeries series,
     required PipeNominalSize size,
   }) {
-    return _diametersFor(series)[size];
+    return switch (series) {
+      ReferencePipeSeries.copperTypeL => _copperLDiameters[size],
+
+      ReferencePipeSeries.steelSchedule40 => _steelDiameters[size],
+
+      ReferencePipeSeries.copperTypeK => _copperKPipe(size)?.internalDiameterMm,
+    };
   }
 
-  /// Returns the raw friction factor from Table IX.
-  ///
-  /// Returns null when no value is documented.
   static double? frictionFactorK(PipeNominalSize size) {
     return _frictionFactors[size];
   }
 
-  /// Returns the regulatory steel D^5 value in mm^5.
-  ///
-  /// Returns null when no value is documented.
   static double? steelDiameterPower5Mm5(PipeNominalSize size) {
     return _steelDiameterPower5[size];
   }
 
-  /// Returns the sizes with documented internal diameters.
+  /// Returns sizes with documented dimensional data.
   ///
-  /// This is not a list of approved products.
+  /// Availability of dimensions alone does not
+  /// guarantee that every calculation parameter exists.
   static List<PipeNominalSize> availableSizes(ReferencePipeSeries series) {
-    final diameters = _diametersFor(series);
-
     return List<PipeNominalSize>.unmodifiable(
-      PipeNominalSize.values.where((size) => diameters.containsKey(size)),
+      PipeNominalSize.values.where(
+        (size) => internalDiameterMm(series: series, size: size) != null,
+      ),
     );
   }
 
-  /// Creates a pipe specification from Table XI.
-  ///
-  /// Missing values are not estimated or interpolated.
   static PipeSpecification? getPipe({
     required ReferencePipeSeries series,
     required PipeNominalSize size,
   }) {
+    if (series == ReferencePipeSeries.copperTypeK) {
+      return _copperKPipe(size);
+    }
+
     final diameter = internalDiameterMm(series: series, size: size);
 
     if (diameter == null) {
       return null;
     }
 
-    final material = switch (series) {
-      ReferencePipeSeries.copperTypeL => PipeMaterial.copper,
-      ReferencePipeSeries.steelSchedule40 => PipeMaterial.steel,
-    };
-
-    final seriesName = switch (series) {
-      ReferencePipeSeries.copperTypeL => 'Type L',
-      ReferencePipeSeries.steelSchedule40 => 'Schedule 40',
-    };
+    final isCopper = series == ReferencePipeSeries.copperTypeL;
 
     return PipeSpecification.fromInternalDiameter(
-      material: material,
-      series: seriesName,
+      material: isCopper ? PipeMaterial.copper : PipeMaterial.steel,
+      series: isCopper ? 'Type L' : 'Schedule 40',
       nominalDesignation: size.label,
       internalDiameterMm: diameter,
       source: diameterSource,
     );
   }
 
-  static Map<PipeNominalSize, double> _diametersFor(
-    ReferencePipeSeries series,
-  ) {
-    return switch (series) {
-      ReferencePipeSeries.copperTypeL => _copperTypeLDiameters,
-      ReferencePipeSeries.steelSchedule40 => _steelSchedule40Diameters,
-    };
+  /// Resolves Type K dimensions from the existing
+  /// manufacturer catalog without duplicating data.
+  ///
+  /// The resulting geometry is experimental and
+  /// must be reviewed against the applicable standard.
+  static PipeSpecification? _copperKPipe(PipeNominalSize size) {
+    for (final reference in ComplementaryPipeCatalog.forMaterial(
+      PipeMaterial.copper,
+    )) {
+      if (reference.series == 'Type K' &&
+          reference.nominalDesignation == size.label &&
+          reference.supportsHydraulicCalculation) {
+        return reference.declaredGeometry;
+      }
+    }
+
+    return null;
   }
 }

@@ -88,6 +88,7 @@ abstract final class PressureLossCalculator {
 
     switch (pipeSeries) {
       case ReferencePipeSeries.copperTypeL:
+      case ReferencePipeSeries.copperTypeK:
         diameterPower5 = math.pow(pipe.internalDiameterMm, 5).toDouble();
 
         diameterPower5Source = 'D^5 calculated from ${pipe.source}';

@@ -73,14 +73,26 @@ final class ComplementaryPipeReference {
     );
   }
 
-  /// Complementary references are not connected
-  /// to the hydraulic engine in this catalog version.
-  bool get supportsHydraulicCalculation => false;
+  /// Indicates whether the current experimental engine
+  /// supports calculations for this product reference.
+  ///
+  /// This does not establish regulatory compliance
+  /// or professional validation.
+  bool get supportsHydraulicCalculation =>
+      material == PipeMaterial.copper &&
+      series == 'Type K' &&
+      declaredGeometry != null;
 
-  /// Explains why hydraulic evaluation is unavailable.
+  /// All complementary references require professional
+  /// validation before use in actual installation designs.
+  bool get requiresProfessionalValidation => true;
+
+  /// Explains why experimental hydraulic calculation
+  /// is unavailable for a product reference.
   List<ComplementaryPipeBlocker> get hydraulicBlockers {
     return List<ComplementaryPipeBlocker>.unmodifiable([
-      ComplementaryPipeBlocker.hydraulicMethodNotValidated,
+      if (!supportsHydraulicCalculation)
+        ComplementaryPipeBlocker.hydraulicMethodNotValidated,
 
       if (wallThicknessBasis == WallThicknessBasis.minimum)
         ComplementaryPipeBlocker.minimumWallThicknessOnly,
@@ -101,7 +113,7 @@ final class ComplementaryPipeReference {
 /// No friction factors, pressure loss coefficients
 /// or unsupported installation approvals are inferred.
 abstract final class ComplementaryPipeCatalog {
-  static const String version = '1.0.0';
+  static const String version = '1.1.0';
   static const String reviewedOn = '2026-12-06';
 
   static const String _vinilitSource =
